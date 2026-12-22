@@ -151,8 +151,11 @@ def generate_extractive(question: str, sources: list[tuple[int, str, str, str]])
             caption, _, rest = text.partition(". Type: ")
             labels = rest.split("Labels and components: ", 1)[-1].split("\n")[0]
             toks = set(tokenize(text))
+            # a diagram's labels mention many components; unless the question is
+            # about a figure, prefer the text or table that states the fact
+            factor = 1.0 if FIGURE_Q_RE.search(question) else 0.8
             bonus = 0.4 if FIGURE_Q_RE.search(question) else 0.0
-            candidates.append((overlap(toks) + prior + bonus, ref, f"{caption} shows: {labels}", toks))
+            candidates.append((overlap(toks) * factor + prior + bonus, ref, f"{caption} shows: {labels}", toks))
         elif ctype == "text":
             for sent in _SENT_RE.split(text):
                 sent = sent.strip()
