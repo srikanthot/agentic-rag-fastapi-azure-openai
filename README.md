@@ -1,88 +1,136 @@
-# Agentic RAG API — FastAPI + Azure OpenAI
+# Technical Manuals RAG on Azure
 
-> A streaming, **agent-orchestrated** RAG backend — hybrid retrieval, a confidence gate that refuses to answer on weak evidence, semantic reranking, and token-by-token SSE streaming. Built on the **Microsoft Agent Framework SDK**.
+[![ci](https://github.com/srikanthot/agentic-rag-fastapi-azure-openai/actions/workflows/ci.yml/badge.svg)](https://github.com/srikanthot/agentic-rag-fastapi-azure-openai/actions/workflows/ci.yml)
+![python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
-![status](https://img.shields.io/badge/status-reference%20architecture-brightgreen) ![python](https://img.shields.io/badge/python-3.11-blue) ![pattern](https://img.shields.io/badge/pattern-agentic%20RAG-8A2BE2) ![license](https://img.shields.io/badge/license-MIT-lightgrey)
+An end-to-end question-answering assistant for **utility equipment manuals**: the kind of PDFs field crews and plant engineers actually use, full of rating tables, fuse charts, single-line diagrams, wiring diagrams, line graphs, numbered procedures with safety warnings, and old scanned pages.
 
+It runs **fully offline** out of the box (local hybrid search and an extractive answerer, no API keys), and switches to **Azure AI Search + Azure OpenAI** by changing two environment variables.
 
-**Stack:** FastAPI · Azure AI Search (hybrid + vector) · Azure OpenAI · Microsoft Agent Framework SDK · Streamlit
+![chat](docs/images/chat.png)
 
----
+## What it does
 
-## Why this exists
-
-A chatbot that confidently answers when it *hasn't* retrieved good evidence is worse than useless in an enterprise — it hallucinates on procedures people act on. This backend puts a **confidence gate** in front of generation: if retrieval evidence is too weak, it declines instead of guessing. That single design choice is what makes agentic RAG trustworthy.
-
-## Why the Agent Framework SDK (not a managed agent service)
-
-A deliberate engineering choice, not a limitation. Using `AzureOpenAIChatClient` + `ChatAgent` + a custom `ContextProvider` directly gives:
-
-- **Full control** of the orchestration loop — the confidence gate, reranking, and diversity filtering live in *our* code, not a black box.
-- **Portability** — the same pattern re-targets to AWS Bedrock or a local model without rewriting business logic.
-- **Transparency** — every retrieval, score, and gate decision is inspectable and testable.
-
-| SDK primitive | Role |
-|---|---|
-| `AzureOpenAIChatClient` | LLM connection |
-| `client.as_agent()` | Creates the ChatAgent |
-| `RagContextProvider(BaseContextProvider)` | Injects retrieved chunks via `before_run()` |
-| `InMemoryHistoryProvider` | Multi-turn memory (swap for Cosmos in prod) |
-| `agent.run(stream=True)` | Streams tokens into the SSE pipeline |
-
-## Architecture
+| Stage | What happens | Why it matters |
+|---|---|---|
+| **Extract** | PyMuPDF for text, tables and vector drawings. Image-only pages are OCR'd with Tesseract after table grid lines are erased. | Scanned field guides and printed tables are common; grid lines otherwise turn into `|[I` noise. |
+| **Chunk** | Section-aware text, whole procedures, tables indexed whole **and** row by row with the header repeated, figures turned into text (caption + labels + optional vision description). | Fixed-size chunking cuts tables mid-row and separates a value from its column name. |
+| **Track** | Every chunk carries document id, revision, page, section, bbox, source SHA-256, extraction method and OCR confidence. Older revisions are marked superseded and kept out of the index. | Citations an engineer can check, and no answers from a retired revision. |
+| **Retrieve** | Hybrid search: BM25 + TF-IDF fused with Reciprocal Rank Fusion locally; BM25 + vectors + semantic ranker on Azure AI Search. | Exact identifiers (`51P`, `C12`, `12.47 kV`) need keyword search; paraphrases need vectors. |
+| **Gate** | Abstain when evidence coverage is low, or when a number in the question (e.g. `2500 kVA`) does not appear in the evidence. | The worst failure is a confident wrong fuse size. |
+| **Answer** | Cited answer; only citations that point at real sources survive. Safety warnings from the cited procedure are attached; "notify engineering"/"approval" in the evidence raises an escalation flag. | Field-safe behaviour: warn, cite, escalate. |
+| **Serve** | FastAPI (`/chat`, `/chat/stream` SSE, `/documents`, `/figures`) and a Streamlit UI with citations, figure previews, a chunk browser and an evaluation tab. | |
 
 ```mermaid
-flowchart TD
-    C[POST /chat/stream] --> R[routes.py<br/>thin: validate · create session]
-    R --> RT[AgentRuntime.run_stream]
-    RT --> TOOL[RetrievalTool<br/>embed query → hybrid search]
-    TOOL --> GATE{Confidence gate<br/>evidence count + avg score}
-    GATE -->|too weak| ABSTAIN[Abstain / ask to rephrase]
-    GATE -->|sufficient| RERANK[Semantic rerank<br/>+ diversity filter]
-    RERANK --> CTX[RagContextProvider<br/>inject chunks]
-    CTX --> AGENT[ChatAgent · Azure OpenAI]
-    AGENT --> SSE[SSE stream + keepalive]
-    SSE --> U[Client]
-    AGENT --> CITE[Citations deduped<br/>from retrieval only]
+flowchart LR
+    PDF[PDF manuals<br/>native + scanned] --> EX[Extract<br/>text · tables · figures · OCR]
+    EX --> CH[Chunk<br/>sections · procedures · table rows · figures]
+    CH --> MF[(chunks.jsonl<br/>manifest.json)]
+    MF --> IDX{Index}
+    IDX -->|local| LH[BM25 + TF-IDF<br/>RRF fusion]
+    IDX -->|azure| AS[Azure AI Search<br/>hybrid + semantic ranker]
+    Q[Question] --> AG[Agent]
+    LH --> AG
+    AS --> AG
+    AG --> G{Confidence +<br/>numeric gate}
+    G -->|weak evidence| AB[Abstain]
+    G -->|ok| GEN[Generate<br/>extractive or Azure OpenAI]
+    GEN --> V[Verify citations<br/>safety · escalation]
+    V --> API[FastAPI / Streamlit]
+```
+
+## Sample data
+
+The repo ships a generator for three fictional "Contoso Energy" manuals plus one superseded revision, so everything is public and reproducible:
+
+* **CE-DT-100** Pad-mounted distribution transformer: nameplate ratings, fuse selection table, single-line diagram (vector), top-oil temperature chart (raster), energizing and fuse-replacement procedures, troubleshooting table.
+* **CE-SR-210** Substation relay and breaker maintenance: relay settings, inspection intervals, trip-circuit wiring diagram, trip-test procedure.
+* **CE-FS-050** Overhead fuse coordination field guide: **image-only scan** with skew and speckle noise, so it must be OCR'd.
+* **CE-DT-100 Rev B**: an older revision with different impedance and fuse values, to prove superseded content is excluded.
+
+![sample pages](docs/images/sample_pages.png)
+
+To use your own manuals, drop PDFs in `data/manuals/` and run `ingest` and `index`.
+
+## Quick start
+
+```bash
+git clone https://github.com/srikanthot/agentic-rag-fastapi-azure-openai.git
+cd agentic-rag-fastapi-azure-openai
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[azure,dev]"          # Tesseract must be installed: apt install tesseract-ocr / brew install tesseract
+
+make demo                               # generate manuals -> ingest -> index -> evaluate
+make ui                                 # http://localhost:8501
+make api                                # http://localhost:8000/docs
+python -m manualrag.cli ask "What Bay-O-Net fuse protects a 500 kVA transformer?"
+```
+
+Or with Docker: `docker compose up --build` (API on 8000, UI on 8501).
+
+### Switch to Azure
+
+```bash
+cp .env.example .env
+# set AZURE_OPENAI_ENDPOINT, AZURE_SEARCH_ENDPOINT (keys optional: Entra ID is used when blank)
+SEARCH_BACKEND=azure LLM_PROVIDER=azure VISION_PROVIDER=azure
+python -m manualrag.cli ingest     # figures get a vision-model description
+python -m manualrag.cli index      # creates the index (HNSW vectors + semantic config) and uploads
+```
+
+Required Azure resources: Azure OpenAI with a chat deployment (`gpt-4o-mini` or `gpt-4o`) and an embedding deployment (`text-embedding-3-small`), and Azure AI Search (Basic tier or higher for the semantic ranker).
+
+## Results (offline mode)
+
+Measured by `python -m manualrag.cli evaluate` on the sample corpus (`make demo`):
+
+| Metric | Result |
+|---|---|
+| Golden questions answered correctly (10) | **100%** |
+| Answers citing the correct document | **100%** |
+| Out-of-scope / unknown-rating questions refused (5) | **100%** |
+| Corpus indexed | 3 current manuals (8 pages, 1 scanned at mean OCR confidence 89), 7 tables, 3 figures, 58 chunks; 1 superseded revision excluded |
+| Answer latency (local) | ~20–40 ms |
+
+The golden set is small and was written alongside the sample manuals, so treat it as a regression test, not a benchmark. The [evaluation harness repo](https://github.com/srikanthot/rag-evaluation-harness-python) runs a larger, categorised golden set against this service's API.
+
+![evaluation](docs/images/evaluation.png)
+
+## Project layout
+
+```
+manualrag/
+  synth/generate_manuals.py   sample manuals (tables, diagrams, chart, scanned page)
+  ingest/extract.py           page extraction: text, tables, vector/raster figures, OCR
+  ingest/pipeline.py          chunking, provenance, revision tracking, manifest
+  retrieval/local_index.py    BM25 + TF-IDF hybrid with RRF and evidence coverage
+  retrieval/azure_index.py    Azure AI Search schema, upload, hybrid + semantic query
+  llm.py                      Azure OpenAI chat / embeddings / vision, extractive answerer
+  agent.py                    gate -> generate -> verify citations -> safety/escalation
+  api.py                      FastAPI service
+  cli.py                      generate | ingest | index | ask | evaluate | demo
+ui/streamlit_app.py           chat, documents and chunk browser, evaluation tab
+tests/                        37 tests: extraction, chunking, retrieval, agent, API, Azure schema
+docs/DESIGN.md                design decisions and trade-offs
 ```
 
 ## Design decisions
 
-- **Confidence gate (score-first)** — abort generation when evidence count or average relevance is below threshold; a single highly-relevant chunk can pass alone.
-- **Diversity filter** — cap chunks per source document so one manual can't dominate the context.
-- **Citations from retrieval, never from LLM text-mining** — sources are ground truth, not model-generated.
-- **Thin route, fat runtime** — HTTP layer stays trivial; all orchestration is isolated and unit-testable.
+See [docs/DESIGN.md](docs/DESIGN.md). In short:
 
-## Quickstart
+* **Tables twice.** Whole-table chunks answer "show me the fuse table"; row chunks with the header repeated answer "fuse for 500 kVA".
+* **Figures as text.** A diagram is only searchable through its caption, labels and description. The PNG crop is kept for display.
+* **Procedures are never split.** A procedure plus its WARNING is one chunk.
+* **Numeric grounding.** Numbers in the question must exist in the evidence; otherwise the agent abstains.
+* **Offline parity.** The local retriever mirrors Azure's hybrid + RRF design, so tests, CI and the evaluation harness run without cloud access.
 
-```bash
-cp .env.example .env          # fill in commercial-Azure values
-pip install -r backend/requirements.txt
-uvicorn app.main:app --reload # backend on :8000
-streamlit run frontend/app.py # UI on :8501
-```
-Endpoints: `/health`, `/chat` (JSON), `/chat/stream` (SSE). Search setup: [`AZURE_SEARCH_SETUP.md`](AZURE_SEARCH_SETUP.md) · Deploy: [`DEPLOYMENT.md`](DEPLOYMENT.md)
+## Limitations
 
-## Evaluation
+* The offline answerer is extractive. It is accurate and never invents text, but it reads less naturally than an LLM answer; set `LLM_PROVIDER=azure` for generated answers.
+* Without a vision model, figure understanding is limited to the text drawn inside the figure (labels, axis titles).
+* Conversation memory is in-process; swap `SessionStore` for Cosmos DB or Redis when running more than one replica.
 
-Agentic systems need **trajectory** evals, not just final-answer scoring:
+## License
 
-| metric | what it measures |
-|--------|------------------|
-| Gate precision/recall | does the confidence gate abstain when it should? |
-| Faithfulness | answer grounded in retrieved chunks |
-| Context recall | right chunks retrieved before the gate |
-| Tool-call correctness | retrieval invoked with the right query |
-
-> Reproduce with the shared harness in [rag-evaluation-harness-python](https://github.com/srikanthot/rag-evaluation-harness-python).
-
-## Production considerations & roadmap
-
-- **Persist history** in Cosmos DB (from `InMemoryHistoryProvider`) for real multi-turn sessions.
-- **Human-in-the-loop / kill-switch** node for any action-taking tools.
-- **Guardrails** — prompt-injection defense (OWASP LLM06 excessive agency), PII redaction.
-- **AWS port** — swap `AzureOpenAIChatClient` → Bedrock and Azure AI Search → OpenSearch behind a provider interface.
-- **When *not* to use an agent** — for pure lookup, a single retrieval+generation call is cheaper and faster; agents earn their cost only when multi-step tool use or gating adds real value.
-
----
-
+MIT

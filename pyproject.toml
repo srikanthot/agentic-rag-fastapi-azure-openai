@@ -1,0 +1,53 @@
+[project]
+name = "manualrag"
+version = "1.0.0"
+description = "Retrieval-augmented assistant for utility equipment manuals: OCR, tables, diagrams, hybrid search, cited answers."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Srikanth Onteru" }]
+dependencies = [
+  "pymupdf>=1.24",
+  "reportlab>=4.0",
+  "matplotlib>=3.8",
+  "pillow>=10.0",
+  "opencv-python-headless>=4.9",
+  "pytesseract>=0.3.10",
+  "numpy>=1.26",
+  "pandas>=2.1",
+  "scikit-learn>=1.4",
+  "rank-bm25>=0.2.2",
+  "joblib>=1.3",
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.29",
+  "pydantic>=2.6",
+  "python-dotenv>=1.0",
+  "requests>=2.31",
+  "streamlit>=1.35",
+]
+
+[project.optional-dependencies]
+azure = ["openai>=1.40", "azure-search-documents>=11.6", "azure-identity>=1.17"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "httpx>=0.27", "ruff>=0.5"]
+
+[project.scripts]
+manualrag = "manualrag.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["manualrag*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]
