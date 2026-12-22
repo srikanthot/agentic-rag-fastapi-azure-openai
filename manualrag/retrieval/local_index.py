@@ -22,66 +22,22 @@ from manualrag.models import Chunk
 
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:[./-][a-z0-9]+)*")
 STOP = set(
-    [
-        "a",
-        "an",
-        "the",
-        "of",
-        "to",
-        "and",
-        "or",
-        "is",
-        "are",
-        "was",
-        "were",
-        "be",
-        "been",
-        "in",
-        "on",
-        "at",
-        "for",
-        "with",
-        "that",
-        "this",
-        "it",
-        "as",
-        "by",
-        "from",
-        "what",
-        "which",
-        "who",
-        "how",
-        "when",
-        "where",
-        "do",
-        "does",
-        "should",
-        "i",
-        "we",
-        "you",
-        "my",
-        "our",
-        "can",
-        "have",
-        "has",
-        "had",
-        "used",
-        "use",
-        "tell",
-        "me",
-        "about",
-        "there",
-        "any",
-    ]
+    "a an the of to and or is are was were be been in on at for with that this it as by from what which who how "
+    "when where do does should i we you my our can have has had used use tell me about there any many much".split()
 )
 RRF_K = 60
 
 
 def _stem(t: str) -> str:
-    # light plural folding: "ratings" -> "rating", "transformers" -> "transformer"
-    if len(t) > 4 and t.endswith("s") and not t.endswith("ss") and t.isalpha():
-        return t[:-1]
-    return t
+    """Light suffix stripping so "ratings"/"rating", "sampled"/"sample" and
+    "refusing"/"refuse" meet. Identifiers and numbers are left alone."""
+    if not t.isalpha() or len(t) <= 4:
+        return t
+    for suffix in ("ing", "ed", "es", "s"):
+        if t.endswith(suffix) and len(t) - len(suffix) >= 3 and not t.endswith("ss"):
+            t = t[: -len(suffix)]
+            break
+    return t[:-1] if t.endswith("e") and len(t) > 4 else t
 
 
 def tokenize(text: str) -> list[str]:

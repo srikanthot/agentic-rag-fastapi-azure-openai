@@ -46,7 +46,7 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
-ignore = ["E501"]
+ignore = ["E501", "SIM905"]  # SIM905: word lists written as "a b c".split() are easier to read
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

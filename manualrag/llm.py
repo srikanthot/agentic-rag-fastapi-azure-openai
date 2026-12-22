@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -106,6 +107,8 @@ def generate_azure(question: str, sources, history: list[dict], s: Settings) -> 
     return resp.choices[0].message.content.strip()
 
 
+NUMBER_RE = re.compile(r"^\d+(\.\d+)?$")
+PROCEDURE_Q_RE = re.compile(r"\b(how do i|how to|steps|procedure|walk me through|what should i do)\b", re.I)
 FIGURE_Q_RE = re.compile(r"\b(diagram|drawing|figure|chart|graph|schematic|show)\b", re.I)
 _SENT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
@@ -114,48 +117,58 @@ def generate_extractive(question: str, sources: list[tuple[int, str, str, str]])
     """Deterministic answer built only from source text.
 
     sources: (ref, citation, text, chunk_type)
+
+    Candidates (sentences, table rows, whole procedures, figure summaries) are
+    scored by overlap with the question. Terms are weighted by how rare they
+    are among the retrieved sources, and identifiers/ratings count three times,
+    so "BIL" outweighs "transformer". When the question names a number, only
+    candidates that contain it are kept, which stops neighbouring table rows
+    (e.g. the 150 kVA row for a 75 kVA question) from leaking into the answer.
     """
     q = set(tokenize(question))
+    texts = [set(tokenize(t)) for _, _, t, _ in sources]
+    df = {t: sum(t in ts for ts in texts) for t in q}
+    n = len(texts) or 1
+    weights = {t: math.log(1 + n / max(1, df[t])) * (3.0 if any(ch.isdigit() for ch in t) else 1.0) for t in q}
+    numbers = {t for t in q if NUMBER_RE.match(t)}
+    procedural = bool(PROCEDURE_Q_RE.search(question))
 
     def overlap(tokens: set[str]) -> float:
-        # identifiers and ratings ("lbs-2", "500", "51p") matter more than words
-        w = {t: (3.0 if any(ch.isdigit() for ch in t) else 1.0) for t in q}
-        return sum(v for t, v in w.items() if t in tokens) / (sum(w.values()) or 1.0)
+        return sum(v for t, v in weights.items() if t in tokens) / (sum(weights.values()) or 1.0)
 
-    candidates: list[tuple[float, int, str]] = []
+    candidates: list[tuple[float, int, str, set[str]]] = []
     for ref, _cite, text, ctype in sources:
+        prior = 0.15 / ref  # small preference for higher-ranked sources
         if ctype == "procedure":
             lines = [ln for ln in text.splitlines()[1:] if ln.strip()]
-            score = overlap(set(tokenize(text))) + 0.3 + 0.2 / ref
-            candidates.append((score, ref, "\n".join(lines)))
-            continue
-        if ctype == "table_row":
+            toks = set(tokenize(text))
+            candidates.append((overlap(toks) + prior + (0.3 if procedural else 0.0), ref, "\n".join(lines), toks))
+        elif ctype == "table_row":
             caption, _, pairs = text.partition("). ")
-            score = overlap(set(tokenize(text))) + 0.1 + 0.2 / ref
-            candidates.append((score, ref, f"{caption.split(' (')[0]}: {pairs or text}"))
-            continue
-        if ctype == "table":
-            continue  # whole tables are shown in the UI; rows carry the facts
-        if ctype == "figure":
+            toks = set(tokenize(text))
+            candidates.append((overlap(toks) + prior, ref, f"{caption.split(' (')[0]}: {pairs or text}", toks))
+        elif ctype == "figure":
             caption, _, rest = text.partition(". Type: ")
             labels = rest.split("Labels and components: ", 1)[-1].split("\n")[0]
-            score = overlap(set(tokenize(text))) + 0.2 / ref + (0.4 if FIGURE_Q_RE.search(question) else 0)
-            candidates.append((score, ref, f"{caption} shows: {labels}"))
-            continue
-        for sent in _SENT_RE.split(text):
-            sent = sent.strip()
-            if len(sent) < 25:
-                continue
-            score = overlap(set(tokenize(sent))) + 0.2 / ref
-            if score > 0.2 / ref:
-                candidates.append((score, ref, sent))
+            toks = set(tokenize(text))
+            bonus = 0.4 if FIGURE_Q_RE.search(question) else 0.0
+            candidates.append((overlap(toks) + prior + bonus, ref, f"{caption} shows: {labels}", toks))
+        elif ctype == "text":
+            for sent in _SENT_RE.split(text):
+                sent = sent.strip()
+                toks = set(tokenize(sent))
+                if len(sent) >= 25 and overlap(toks) > 0:
+                    candidates.append((overlap(toks) + prior, ref, sent, toks))
+        # whole tables are skipped: rows carry the facts and the UI shows the table
+    if numbers and any(numbers <= c[3] for c in candidates):
+        candidates = [c for c in candidates if numbers <= c[3]]
     if not candidates:
         return "INSUFFICIENT_EVIDENCE"
     candidates.sort(key=lambda c: -c[0])
     best = candidates[0][0]
     picked, seen = [], set()
-    for score, ref, sent in candidates:
-        if score < best * 0.6 or len(picked) == 3 or sent in seen:
+    for score, ref, sent, _ in candidates:
+        if score < best * 0.7 or len(picked) == 3 or sent in seen:
             continue
         picked.append(f"{sent.rstrip('.')}. [{ref}]")
         seen.add(sent)

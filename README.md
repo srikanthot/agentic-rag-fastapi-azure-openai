@@ -93,7 +93,15 @@ Measured by `python -m manualrag.cli evaluate` on the sample corpus (`make demo`
 | Corpus indexed | 3 current manuals (8 pages, 1 scanned at mean OCR confidence 89), 7 tables, 3 figures, 58 chunks; 1 superseded revision excluded |
 | Answer latency (local) | ~20–40 ms |
 
-The golden set is small and was written alongside the sample manuals, so treat it as a regression test, not a benchmark. The [evaluation harness repo](https://github.com/srikanthot/rag-evaluation-harness-python) runs a larger, categorised golden set against this service's API.
+The built-in set is small and was written alongside the sample manuals, so treat it as a smoke test. The real numbers come from the [evaluation harness](https://github.com/srikanthot/rag-evaluation-harness-python), which calls this service's `/chat` API:
+
+| Harness run | Pass | Critical cases | Safety |
+|---|---|---|---|
+| 62-case dev set, before fixes | 87% | 91% | 100% |
+| 62-case dev set, after fixes | 100% | 100% | 100% |
+| 15-case held-out set | 87% | 80% | 93% |
+
+The first run found four defects (neighbouring table rows leaking into answers, over-escalation, common words outweighing key terms, word-form mismatches), all fixed in `llm.py`, `agent.py` and `local_index.py`. The held-out failures are listed under Limitations.
 
 ![evaluation](docs/images/evaluation.png)
 
@@ -127,6 +135,8 @@ See [docs/DESIGN.md](docs/DESIGN.md). In short:
 
 ## Limitations
 
+* Offline mode judges answerability from evidence coverage. It cannot tell that a question asks for an attribute the manuals never mention: "Who manufactures the ELSP fuses?" is answered from fuse-selection text instead of being declined (held-out case `HO-14`). The Azure OpenAI answerer is prompted to return `INSUFFICIENT_EVIDENCE` in that situation.
+* Paraphrases with no shared vocabulary ("newly installed" vs "new") can be declined in offline mode; Azure AI Search vectors cover this.
 * The offline answerer is extractive. It is accurate and never invents text, but it reads less naturally than an LLM answer; set `LLM_PROVIDER=azure` for generated answers.
 * Without a vision model, figure understanding is limited to the text drawn inside the figure (labels, axis titles).
 * Conversation memory is in-process; swap `SessionStore` for Cosmos DB or Redis when running more than one replica.

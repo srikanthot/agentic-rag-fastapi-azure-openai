@@ -168,7 +168,9 @@ class ManualsAgent:
             safety_notice = " ".join(warnings) or (
                 "Safety-critical task: follow lockout/tagout and wear the required arc-flash PPE."
             )
-        escalate = bool(ESCALATION_RE.search(evidence))
+        # escalate only when the answer itself carries the instruction; a chunk that
+        # merely mentions "notify engineering" elsewhere must not raise a flag
+        escalate = bool(ESCALATION_RE.search(text))
 
         ans = Answer(
             question=question,
