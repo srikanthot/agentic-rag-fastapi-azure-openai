@@ -30,7 +30,7 @@ For a question with terms *q* and a retrieved chunk *c*:
 
 Terms never seen in the corpus get the maximum IDF, so off-topic questions score near zero. The agent abstains when the best coverage is below `MIN_CONFIDENCE` (default 0.35). It also abstains when any number in the question is missing from the retrieved evidence.
 
-On Azure the semantic reranker score (0–4) is normalised to 0–1 and used in place of coverage. Recalibrate `MIN_CONFIDENCE` on your own data when switching backends.
+On Azure the semantic reranker score (0-4) is normalised to 0-1 and used in place of coverage. Recalibrate `MIN_CONFIDENCE` on your own data when switching backends.
 
 ## Provenance
 

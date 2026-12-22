@@ -91,7 +91,7 @@ Measured by `python -m manualrag.cli evaluate` on the sample corpus (`make demo`
 | Answers citing the correct document | **100%** |
 | Out-of-scope / unknown-rating questions refused (5) | **100%** |
 | Corpus indexed | 3 current manuals (8 pages, 1 scanned at mean OCR confidence 89), 7 tables, 3 figures, 58 chunks; 1 superseded revision excluded |
-| Answer latency (local) | ~20–40 ms |
+| Answer latency (local) | ~20-40 ms |
 
 The built-in set is small and was written alongside the sample manuals, so treat it as a smoke test. The real numbers come from the [evaluation harness](https://github.com/srikanthot/rag-evaluation-harness-python), which calls this service's `/chat` API:
 
